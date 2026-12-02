@@ -6,9 +6,15 @@ Installs the persistent Soft Black Arrow scheme for the current Windows user.
 Copies all cursor files and the small event-driven helper into a permanent folder.
 The first registry backup is preserved across reinstalls. The -Restore switch is
 used by Restore.ps1. Current cursor size, base size, and color are never changed.
+Use -Static to keep the normal pointer still while preserving busy animations.
 #>
-[CmdletBinding()]
-param([switch]$Restore)
+[CmdletBinding(DefaultParameterSetName = 'Install')]
+param(
+    [Parameter(ParameterSetName = 'Install')]
+    [switch]$Static,
+    [Parameter(Mandatory, ParameterSetName = 'Restore')]
+    [switch]$Restore
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,6 +23,8 @@ $runName = 'SoftBlackArrowCursorKeeper'
 $runPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $installRoot = [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CustomCursors\SoftBlackArrowPermanent'))
 $helperPath = Join-Path $installRoot 'CursorKeeper.exe'
+$startupCommand = '"' + $helperPath + '"'
+$staticStartupCommand = $startupCommand + ' --static-arrow'
 $backupPath = Join-Path $installRoot 'original-state.clixml'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $roleNames = @('Arrow', 'Help', 'AppStarting', 'Wait', 'Crosshair', 'IBeam', 'NWPen', 'No', 'SizeNS', 'SizeWE', 'SizeNWSE', 'SizeNESW', 'SizeAll', 'UpArrow', 'Hand', 'Pin', 'Person')
@@ -168,7 +176,11 @@ function Stop-InstalledHelper {
 }
 
 function Start-InstalledHelper {
-    $process = Start-Process -FilePath $helperPath -WindowStyle Hidden -PassThru
+    param([switch]$StaticArrow)
+
+    $launch = @{ FilePath = $helperPath; WindowStyle = 'Hidden'; PassThru = $true }
+    if ($StaticArrow) { $launch.ArgumentList = '--static-arrow' }
+    $process = Start-Process @launch
     try {
         if ($process.WaitForExit(1500)) { throw ('The cursor protection helper exited early: ' + $process.ExitCode) }
     }
@@ -217,6 +229,8 @@ try {
     }
 
     $beforeChange = Get-RegistrySnapshot
+    $previousRunEntry = $beforeChange.Records | Where-Object { $_.Path -eq $runPath -and $_.Name -eq $runName }
+    $wasStatic = $previousRunEntry.Value -is [string] -and $previousRunEntry.Value -eq $staticStartupCommand
     $runningBefore = @(Get-InstalledHelperProcesses)
     $wasRunning = $runningBefore.Count -gt 0
     foreach ($process in $runningBefore) { $process.Dispose() }
@@ -231,7 +245,7 @@ try {
         }
         else {
             $copyFiles = @($requiredFiles)
-            foreach ($optional in @('CursorKeeper.cs', 'README.txt', 'README.md', 'scheme-preview.png', 'effects-preview.gif', 'cursor-manifest.json')) {
+            foreach ($optional in @('Install-Static.ps1', 'CursorKeeper.cs', 'README.txt', 'README.md', 'scheme-preview.png', 'effects-preview.gif', 'cursor-manifest.json')) {
                 if ([IO.File]::Exists((Join-Path $PSScriptRoot $optional))) { $copyFiles += $optional }
             }
             foreach ($file in $copyFiles) {
@@ -245,9 +259,12 @@ try {
                 }
             }
             $runKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runPath)
-            try { $runKey.SetValue($runName, ('"' + $helperPath + '"'), [Microsoft.Win32.RegistryValueKind]::String); $runKey.Flush() }
+            $command = if ($Static) { $staticStartupCommand } else { $startupCommand }
+            try { $runKey.SetValue($runName, $command, [Microsoft.Win32.RegistryValueKind]::String); $runKey.Flush() }
             finally { $runKey.Dispose() }
-            $apply = Start-Process -FilePath $helperPath -ArgumentList '--apply' -WindowStyle Hidden -PassThru
+            $applyArguments = @('--apply')
+            if ($Static) { $applyArguments += '--static-arrow' }
+            $apply = Start-Process -FilePath $helperPath -ArgumentList $applyArguments -WindowStyle Hidden -PassThru
             try {
                 if (-not $apply.WaitForExit(30000)) {
                     # This is the one-shot process launched by this installation.
@@ -259,7 +276,7 @@ try {
                 if ($apply.ExitCode -ne 0) { throw ('Applying the permanent cursor scheme failed, exit code ' + $apply.ExitCode + '. See keeper.log in ' + $installRoot) }
             }
             finally { $apply.Dispose() }
-            Start-InstalledHelper
+            Start-InstalledHelper -StaticArrow:$Static
             Write-Host 'Soft Black Arrow Persistent is installed, applied, and protected at sign-in and after size changes.'
             Write-Host ('Permanent cursor folder: ' + $installRoot)
             Write-Host ('Original backup: ' + $backupPath)
@@ -272,7 +289,7 @@ try {
             Set-RegistrySnapshot $beforeChange
             Assert-SnapshotApplied $beforeChange
             Reload-Cursors
-            if ($wasRunning) { Start-InstalledHelper }
+            if ($wasRunning) { Start-InstalledHelper -StaticArrow:$wasStatic }
         }
         catch {
             throw ('Cursor operation failed: ' + $failure + '. Rollback also reported: ' + $_.Exception.Message + '. Backup retained at ' + $backupPath)

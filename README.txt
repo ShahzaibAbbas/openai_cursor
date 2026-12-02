@@ -23,6 +23,10 @@ INSTALL
 Right-click Install.ps1 and choose Run with PowerShell.
 Administrator privileges are not needed for the current-user installation.
 
+Run Install-Static.ps1 to use a still normal pointer while keeping the
+busy and working animations. This choice is kept when protection reapplies
+the scheme and after signing in. Run Install.ps1 to switch back.
+
 STOP AUTOMATIC PROTECTION
 Run Stop-Protection.ps1. This stops the helper and removes its startup entry.
 The current cursor remains selected, and you can choose another scheme freely.
