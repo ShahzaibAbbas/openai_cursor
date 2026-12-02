@@ -44,7 +44,8 @@ try {
     try {
         if ($null -ne $key) {
             $value = [string]$key.GetValue($runName, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-            if ($value -eq ('"' + $helperPath + '"') -or $value -eq $helperPath) {
+            $command = '"' + $helperPath + '"'
+            if ($value -in @($command, $helperPath, ($command + ' --static-arrow'))) {
                 $key.DeleteValue($runName, $false)
                 $key.Flush()
             }

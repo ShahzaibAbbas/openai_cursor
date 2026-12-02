@@ -35,9 +35,10 @@ internal static class CursorKeeper
     private static extern bool SystemParametersInfo(uint action, uint parameter, IntPtr data, uint flags);
     [DllImport("user32.dll")] private static extern uint SetThreadCursorCreationScaling(uint dpi);
 
-    internal static string Asset(string role)
+    internal static string Asset(string role, bool staticArrow)
     {
-        return Path.Combine(Folder, role + ((role == "Arrow" || role == "Wait" || role == "AppStarting") ? ".ani" : ".cur"));
+        bool animated = role == "Wait" || role == "AppStarting" || (role == "Arrow" && !staticArrow);
+        return Path.Combine(Folder, role + (animated ? ".ani" : ".cur"));
     }
 
     internal static object Read(string key, string name, object fallback)
@@ -80,7 +81,7 @@ internal static class CursorKeeper
         }
     }
 
-    internal static bool Apply(bool force, string reason)
+    internal static bool Apply(bool force, string reason, bool staticArrow)
     {
         if (!force && Fingerprint() == LastFingerprint) return false;
         using (Mutex gate = new Mutex(false,Identity + "-apply"))
@@ -93,16 +94,15 @@ internal static class CursorKeeper
                 int size = Convert.ToInt32(Read(CursorKey,"CursorBaseSize",32));
                 if (size < 16 || size > 512) throw new InvalidDataException("CursorBaseSize is outside the supported range.");
                 // Preserve CursorBaseSize, CursorSize and CursorColor exactly as selected by the user.
-                foreach (string r in Roles)
-                    if (!File.Exists(Asset(r))) throw new FileNotFoundException("Missing cursor asset",Asset(r));
-
                 List<string> paths = new List<string>();
                 foreach (string r in Roles)
                 {
-                    string path = Asset(r);
+                    string path = Asset(r, staticArrow);
+                    if (!File.Exists(path)) throw new FileNotFoundException("Missing cursor asset", path);
                     paths.Add(path);
-                    SetIfDifferent(CursorKey,r,path,RegistryValueKind.ExpandString);
                 }
+                for (int i = 0; i < Roles.Length; i++)
+                    SetIfDifferent(CursorKey, Roles[i], paths[i], RegistryValueKind.ExpandString);
                 SetIfDifferent(CursorKey,"",Scheme,RegistryValueKind.String);
                 SetIfDifferent(CursorKey,"Scheme Source",1,RegistryValueKind.DWord);
                 SetIfDifferent(CursorKey + @"\Schemes",Scheme,String.Join(",",paths),RegistryValueKind.String);
@@ -122,7 +122,7 @@ internal static class CursorKeeper
                 {
                     for (int i=0;i<Roles.Length;i++)
                     {
-                        IntPtr cursor = LoadImage(IntPtr.Zero,Asset(Roles[i]),2,size,size,0x10);
+                        IntPtr cursor = LoadImage(IntPtr.Zero,paths[i],2,size,size,0x10);
                         if (cursor == IntPtr.Zero) throw new IOException("Windows could not load " + Roles[i] + " at " + size + "px.");
                         if (SetSystemCursor(cursor,CursorIds[i]))
                             replaced.Add(Roles[i]); // SetSystemCursor takes ownership on success.
@@ -163,13 +163,14 @@ internal static class CursorKeeper
                 catch (WaitHandleCannotBeOpenedException) { }
                 return 0;
             }
-            if (args.Length > 0 && args[0] == "--apply") { Apply(true,"one-shot apply"); return 0; }
+            bool staticArrow = Array.IndexOf(args, "--static-arrow") >= 0;
+            if (args.Length > 0 && args[0] == "--apply") { Apply(true,"one-shot apply",staticArrow); return 0; }
             bool fresh;
             using (Mutex instance = new Mutex(true,Identity + "-monitor",out fresh))
             {
                 if (!fresh) return 0;
                 Application.EnableVisualStyles();
-                using (KeeperContext context = new KeeperContext()) Application.Run(context);
+                using (KeeperContext context = new KeeperContext(staticArrow)) Application.Run(context);
                 instance.ReleaseMutex();
             }
             return 0;
@@ -241,13 +242,15 @@ internal sealed class KeeperContext : ApplicationContext, IDisposable
     private readonly RegisteredWaitHandle stopRegistration;
     private readonly NotificationWindow window;
     private readonly NotifyIcon tray;
+    private readonly bool staticArrow;
     private string reason="settings change";
     private bool force;
     private int startupPasses;
     private volatile bool closing;
 
-    internal KeeperContext()
+    internal KeeperContext(bool staticArrow)
     {
+        this.staticArrow = staticArrow;
         IntPtr unused=dispatch.Handle;
         stop.Reset();
         debounce.Interval=450;
@@ -268,7 +271,7 @@ internal sealed class KeeperContext : ApplicationContext, IDisposable
     }
     private void Reapply(bool forced,string why)
     {
-        try { CursorKeeper.Apply(forced,why); }
+        try { CursorKeeper.Apply(forced,why,staticArrow); }
         catch(Exception ex) { CursorKeeper.Log("ERROR " + ex.Message); }
     }
     private void Schedule(string why,bool forced)
